@@ -1,6 +1,6 @@
-# Generated tables (`experiment_tables/`)
+# Generated outputs
 
-CSV files here are produced by the framework-side clone path + **analytics script**:
+CSV files and plots are produced by:
 
 ```bash
 # from analytics-experiments repo root (sibling to mec-streaming-framework)
@@ -10,13 +10,41 @@ python scripts/materialize_experiment_tables.py \
   --output-dir outputs/experiment_tables
 ```
 
+## `experiment_tables/`
+
 | File | Purpose |
 |------|---------|
 | `01_qoe_cost_by_cache_and_clients.csv` | One row per experiment; aggregate metrics (`mean`/`std`/`n`/`ic95_*`) from each `runs/<id>/aggregate.json`. |
 | `02_reward_components_by_cache_and_clients.csv` | Long format: `reward_terms` keys, mean and std **across runs** (repetitions). |
 | `03_qoe_cost_vs_clients.csv` | Long format for `qoe_avg`, `total_cost_term`, `total_transmission_cost_raw`, `total_bytes_cloud` vs `clients`. |
 | `04_baseline_bitrate_evolution_by_step.csv` | Mean `selected_bitrate_kbps` per `step` (mean over clients per run, then mean/std across runs); only experiments matching `--bitrate-experiment-regex` (default `^baseline_`). |
-| `manifest.json` | Generation metadata and warnings. |
+| `manifest.json` | Generation metadata, warnings, and pointers to `baseline_vs_ppo/`. |
+
+## `baseline_vs_ppo/`
+
+Baseline vs optimized PPO on the **val holdout** (same experiments as `baseline_*` and `optimized_ppo_*`).
+
+| File | Purpose |
+|------|---------|
+| `comparison.csv` | Long format: group (`full_mec`, `cloud_only`, `optimized_ppo`) × clients × metric with mean/std/IC95. |
+| `delta_ppo_vs_baselines.csv` | PPO vs full_mec and cloud_only (% delta) per clients × metric. |
+| `summary.json` | Experiment list and delta summary for notebooks. |
+| `plots/*.svg` (or `.png`) | Bar charts: QoE, reward, rebuffer, cost term by client count. |
+
+Use `--baseline-vs-ppo-dir` to override the default sibling directory. Use `--no-plots` to skip chart generation.
+
+## `train_vs_test/`
+
+Optimized PPO pipeline: collect (`optimized_dummy_c*`) vs eval (`optimized_ppo_c*`).
+
+| File | Purpose |
+|------|---------|
+| `episodes_by_phase.csv` | Per-episode QoE, reward, cost, rebuffer (train + val phases). |
+| `offline_training_curves.csv` | PPO offline training loss per epoch (`runs/_artifacts/training_log_c*.json`). |
+| `trace_coverage.csv` | Train/val trace pool coverage per run vs `trace_split_manifest.json`. |
+| `summary.json` | Aggregated QoE/cost means and global coverage stats. |
+
+Also runnable standalone: `python scripts/train_vs_test_report.py --runs-dir ../mec-streaming-framework/runs`.
 
 **Prerequisite:** for each experiment, run aggregation in the framework repo:
 

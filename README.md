@@ -6,8 +6,11 @@ Repository for experiment **analysis artifacts** (tables, notebooks, plots) kept
 
 | Path | Role |
 |------|------|
-| `scripts/materialize_experiment_tables.py` | Reads a clone’s `mec-streaming-framework/runs/` (`aggregate.json` + optional `metrics/episodes/*.csv`) and writes **CSV tables** into `outputs/experiment_tables/`. |
+| `scripts/materialize_experiment_tables.py` | Reads `mec-streaming-framework/runs/` and writes **CSV tables** + **baseline vs PPO plots** under `outputs/`. |
 | `outputs/experiment_tables/` | Generated `01_…`–`04_…` CSVs + `manifest.json` (see `outputs/README.md`). |
+| `outputs/baseline_vs_ppo/` | Baseline vs PPO comparison CSVs + bar charts. |
+| `outputs/train_vs_test/` | Optimized pipeline: episodes train/val, offline training curves, trace coverage. |
+| `scripts/train_vs_test_report.py` | Train collect vs val eval report (also invoked by materialize). |
 | `notebooks/explore_experiment_outputs.ipynb` | Four sections; each reads one of the materialized CSVs. |
 | `baseline_comparison/` | Legacy hand-maintained `baseline_aggregates.csv` + notes (optional). |
 
@@ -31,6 +34,8 @@ Raw run outputs live under **`mec-streaming-framework/runs/`** (usually gitignor
      --runs-dir ../mec-streaming-framework/runs \
      --output-dir outputs/experiment_tables
    ```
+
+   This also writes `outputs/baseline_vs_ppo/` and `outputs/train_vs_test/`. Use `--no-plots` to skip charts; `--skip-train-vs-test` to skip optimized pipeline report.
 
 3. Explore plots:
 

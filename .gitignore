@@ -3,3 +3,6 @@ outputs/experiment_tables/*.csv
 
 # Local venv
 .venv/
+outputs/baseline_vs_ppo/.gitkeep
+
+outputs/train_vs_test/.gitkeep

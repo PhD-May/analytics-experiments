@@ -1,7 +1,10 @@
 {
-  "generated_at": "2026-06-16T15:42:33.021531+00:00",
-  "runs_dir": "/Users/105218/doctor/mec-streaming-framework/runs",
-  "output_dir": "/Users/105218/doctor/analytics-experiments/outputs/experiment_tables",
+  "generated_at": "2026-07-08T21:59:26.424357+00:00",
+  "runs_dir": "/Users/maiara.coelho/doctor/mec-streaming-framework/runs",
+  "output_dir": "/Users/maiara.coelho/doctor/analytics-experiments/outputs/experiment_tables",
+  "baseline_vs_ppo_dir": "/Users/maiara.coelho/doctor/analytics-experiments/outputs/baseline_vs_ppo",
+  "train_vs_test_dir": "/Users/maiara.coelho/doctor/analytics-experiments/outputs/train_vs_test",
+  "manifest_path": "/Users/maiara.coelho/doctor/mec-streaming-framework/experiments/trace_split_manifest.json",
   "files": [
     {
       "name": "01_qoe_cost_by_cache_and_clients.csv",
@@ -15,14 +18,36 @@
     },
     {
       "name": "02_reward_components_by_cache_and_clients.csv",
-      "rows": 93,
+      "rows": 96,
       "description": "Reward term component means with std across runs"
     },
     {
       "name": "04_baseline_bitrate_evolution_by_step.csv",
-      "rows": 672,
+      "rows": 183906,
       "description": "Mean bitrate by step; std across runs (baseline regex)"
     }
   ],
+  "baseline_vs_ppo": {
+    "comparison_csv": "comparison.csv",
+    "delta_csv": "delta_ppo_vs_baselines.csv",
+    "summary_json": "summary.json",
+    "comparison_rows": 63,
+    "delta_rows": 21,
+    "plots": [
+      "/Users/maiara.coelho/doctor/analytics-experiments/outputs/baseline_vs_ppo/plots/qoe_avg_by_clients.png",
+      "/Users/maiara.coelho/doctor/analytics-experiments/outputs/baseline_vs_ppo/plots/reward_avg_by_clients.png",
+      "/Users/maiara.coelho/doctor/analytics-experiments/outputs/baseline_vs_ppo/plots/total_rebuffer_s_by_clients.png",
+      "/Users/maiara.coelho/doctor/analytics-experiments/outputs/baseline_vs_ppo/plots/total_cost_term_by_clients.png"
+    ]
+  },
+  "train_vs_test": {
+    "episodes_csv": "episodes_by_phase.csv",
+    "training_curves_csv": "offline_training_curves.csv",
+    "trace_coverage_csv": "trace_coverage.csv",
+    "summary_json": "summary.json",
+    "episode_rows": 468,
+    "training_rows": 60,
+    "coverage_rows": 18
+  },
   "warnings": []
 }

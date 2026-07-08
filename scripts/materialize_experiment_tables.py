@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """
-Materialize CSV tables from mec-streaming-framework runs/ for analytics notebooks.
+Materialize CSV tables and plots from mec-streaming-framework runs/ for analytics notebooks.
 
 Reads aggregate.json per experiment and optional episode CSVs under each run.
-Writes 01–04 CSV files + manifest.json into --output-dir.
+Writes:
+  - outputs/experiment_tables/ — 01–04 CSVs + manifest.json
+  - outputs/baseline_vs_ppo/ — comparison CSVs, summary.json, plots (SVG/PNG)
+  - outputs/train_vs_test/ — optimized collect vs val CSVs + coverage summary
 
 Usage (from analytics-experiments repo root):
   python scripts/materialize_experiment_tables.py \\
@@ -29,6 +32,8 @@ except ImportError as e:  # pragma: no cover
     print("pandas is required: pip install -r requirements.txt", file=sys.stderr)
     raise SystemExit(1) from e
 
+from train_vs_test_report import _default_manifest_path, materialize_train_vs_test
+
 CANONICAL_MODES = frozenset({"full_mec", "cloud_only", "optimized"})
 
 F01 = "01_qoe_cost_by_cache_and_clients.csv"
@@ -37,6 +42,19 @@ F03 = "03_qoe_cost_vs_clients.csv"
 F04 = "04_baseline_bitrate_evolution_by_step.csv"
 MANIFEST = "manifest.json"
 
+BASELINE_VS_PPO_COMPARISON = "comparison.csv"
+BASELINE_VS_PPO_DELTA = "delta_ppo_vs_baselines.csv"
+BASELINE_VS_PPO_SUMMARY = "summary.json"
+
+BASELINE_VS_PPO_METRICS = [
+    ("qoe_avg", "QoE"),
+    ("reward_avg", "Reward"),
+    ("total_rebuffer_s", "Rebuffer (s)"),
+    ("total_cost_term", "Cost term"),
+    ("total_transmission_cost_raw", "Tx cost raw"),
+    ("total_bytes_cloud", "Bytes cloud"),
+    ("latency_ms_p95", "Latency p95 (ms)"),
+]
 
 def _default_runs_dir() -> Path:
     root = Path(__file__).resolve().parents[1]
@@ -145,22 +163,15 @@ def included_run_id_names(exp_dir: Path, agg: dict[str, Any] | None = None) -> s
     return out or None
 
 
-def included_run_ids_from_aggregate(agg: dict[str, Any]) -> set[str] | None:
-    """
-    Prefer repetition_run_ids from aggregate.json so CSV tables (02/04) match 01/03.
-    """
-    for key in ("repetition_run_ids", "repetitions_included"):
-        raw = agg.get(key)
-        if isinstance(raw, list) and raw:
-            return {str(x).strip() for x in raw if x is not None and str(x).strip()}
+def experiment_comparison_group(experiment_id: str) -> str | None:
+    eid = experiment_id.lower()
+    if eid.startswith("baseline_full_mec"):
+        return "full_mec"
+    if eid.startswith("baseline_cloud_only"):
+        return "cloud_only"
+    if eid.startswith("optimized_ppo"):
+        return "optimized_ppo"
     return None
-
-
-def iter_run_dirs(exp_dir: Path, *, run_ids: set[str] | None = None) -> list[Path]:
-    children = [c for c in sorted(exp_dir.iterdir()) if c.is_dir()]
-    if run_ids is None:
-        return children
-    return [c for c in children if c.name in run_ids]
 
 
 def included_run_ids_from_aggregate(exp_dir: Path) -> set[str] | None:
@@ -486,6 +497,336 @@ def build_file_04_rows(
     return rows
 
 
+def build_baseline_vs_ppo_comparison_rows(rows01: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for r in rows01:
+        experiment_id = str(r.get("experiment_id") or "")
+        group = experiment_comparison_group(experiment_id)
+        if group is None:
+            continue
+        clients = r.get("clients")
+        base = {
+            "group": group,
+            "experiment_id": experiment_id,
+            "clients": clients,
+            "repetitions_found": r.get("repetitions_found", ""),
+        }
+        for key, label in BASELINE_VS_PPO_METRICS:
+            mean = r.get(f"{key}_mean", "")
+            std = r.get(f"{key}_std", "")
+            ic95_low = r.get(f"{key}_ic95_low", "")
+            ic95_high = r.get(f"{key}_ic95_high", "")
+            n = r.get(f"{key}_n", "")
+            if mean == "" and std == "":
+                continue
+            rows.append(
+                {
+                    **base,
+                    "metric": key,
+                    "metric_label": label,
+                    "mean": mean,
+                    "std": std,
+                    "ic95_low": ic95_low,
+                    "ic95_high": ic95_high,
+                    "n": n,
+                }
+            )
+    return rows
+
+
+def build_baseline_vs_ppo_delta_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_key: dict[tuple[int, str], dict[str, float]] = {}
+    for row in rows:
+        clients = row.get("clients")
+        metric = row.get("metric")
+        group = row.get("group")
+        mean = row.get("mean")
+        if clients in ("", None) or not metric or not group or mean in ("", None):
+            continue
+        try:
+            clients_i = int(clients)
+            mean_f = float(mean)
+        except (TypeError, ValueError):
+            continue
+        by_key.setdefault((clients_i, str(metric)), {})[str(group)] = mean_f
+
+    out: list[dict[str, Any]] = []
+    for (clients, metric), groups in sorted(by_key.items()):
+        fm = groups.get("full_mec")
+        ppo = groups.get("optimized_ppo")
+        cloud = groups.get("cloud_only")
+        if fm is None or ppo is None:
+            continue
+
+        def pct(a: float, b: float) -> float | None:
+            if b == 0:
+                return None
+            return 100.0 * (a - b) / b
+
+        out.append(
+            {
+                "clients": clients,
+                "metric": metric,
+                "full_mec_mean": fm,
+                "optimized_ppo_mean": ppo,
+                "cloud_only_mean": cloud,
+                "ppo_vs_full_mec_pct": pct(ppo, fm),
+                "ppo_vs_cloud_only_pct": pct(ppo, cloud) if cloud is not None else None,
+            }
+        )
+    return out
+
+
+def _series_for_metric(
+    rows: list[dict[str, Any]], metric: str
+) -> tuple[list[int], dict[str, list[float]], dict[str, list[float]]]:
+    clients = [1, 2, 5]
+    group_order = ["full_mec", "cloud_only", "optimized_ppo"]
+    means: dict[str, list[float]] = {g: [] for g in group_order}
+    errs: dict[str, list[float]] = {g: [] for g in group_order}
+    for c in clients:
+        for g in group_order:
+            match = [
+                r
+                for r in rows
+                if r.get("clients") == c and r.get("group") == g and r.get("metric") == metric
+            ]
+            if not match or match[0].get("mean") in ("", None):
+                means[g].append(0.0)
+                errs[g].append(0.0)
+            else:
+                means[g].append(float(match[0]["mean"]))
+                std = match[0].get("std")
+                try:
+                    errs[g].append(float(std) if std not in ("", None) else 0.0)
+                except (TypeError, ValueError):
+                    errs[g].append(0.0)
+    return clients, means, errs
+
+
+def _plot_grouped_bars_matplotlib(
+    clients: list[int],
+    means: dict[str, list[float]],
+    errs: dict[str, list[float]],
+    *,
+    title: str,
+    ylabel: str,
+    out_path: Path,
+) -> str | None:
+    try:
+        import matplotlib.pyplot as plt
+        import numpy as np
+    except Exception:
+        return None
+
+    group_order = ["full_mec", "cloud_only", "optimized_ppo"]
+    colors = {"full_mec": "#2ca02c", "cloud_only": "#ff7f0e", "optimized_ppo": "#1f77b4"}
+    if not any(v for vals in means.values() for v in vals):
+        return None
+
+    x = np.arange(len(clients))
+    width = 0.25
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig, ax = plt.subplots(figsize=(7, 4.5))
+    for i, g in enumerate(group_order):
+        offset = (i - 1) * width
+        ax.bar(
+            x + offset,
+            means[g],
+            width,
+            yerr=errs[g],
+            capsize=3,
+            label=g,
+            color=colors[g],
+            alpha=0.9,
+        )
+    ax.set_xticks(x)
+    ax.set_xticklabels([str(c) for c in clients])
+    ax.set_xlabel("Clientes")
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    ax.legend()
+    ax.grid(True, axis="y", alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+    return str(out_path)
+
+
+def _plot_grouped_bars_svg(
+    clients: list[int],
+    means: dict[str, list[float]],
+    errs: dict[str, list[float]],
+    *,
+    title: str,
+    ylabel: str,
+    out_path: Path,
+) -> str | None:
+    group_order = ["full_mec", "cloud_only", "optimized_ppo"]
+    colors = {"full_mec": "#2ca02c", "cloud_only": "#ff7f0e", "optimized_ppo": "#1f77b4"}
+    if not any(v for vals in means.values() for v in vals):
+        return None
+
+    width, height, margin = 720, 420, 56
+    plot_w, plot_h = width - 2 * margin, height - 2 * margin
+    ymax = max(max(v + e for v, e in zip(means[g], errs[g])) for g in group_order)
+    ymax = ymax * 1.12 if ymax > 0 else 1.0
+    bar_w = plot_w / (len(clients) * (len(group_order) + 1))
+
+    def y_scale(v: float) -> float:
+        return margin + plot_h * (1.0 - v / ymax)
+
+    lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">',
+        '<rect width="100%" height="100%" fill="white"/>',
+        f'<text x="{width/2}" y="24" text-anchor="middle" font-size="14" font-family="sans-serif">{title}</text>',
+        f'<text x="18" y="{height/2}" transform="rotate(-90 18 {height/2})" text-anchor="middle" font-size="12" font-family="sans-serif">{ylabel}</text>',
+    ]
+    for tick in range(6):
+        frac = tick / 5.0
+        y = margin + plot_h * (1.0 - frac)
+        val = ymax * frac
+        lines.append(f'<line x1="{margin}" y1="{y:.1f}" x2="{width-margin}" y2="{y:.1f}" stroke="#ddd"/>')
+        lines.append(
+            f'<text x="{margin-6}" y="{y+4:.1f}" text-anchor="end" font-size="10" font-family="sans-serif">{val:.3g}</text>'
+        )
+    for ci, c in enumerate(clients):
+        cx = margin + (ci + 0.5) * (plot_w / len(clients))
+        lines.append(
+            f'<text x="{cx:.1f}" y="{height-margin+18}" text-anchor="middle" font-size="11" font-family="sans-serif">{c}</text>'
+        )
+        for gi, g in enumerate(group_order):
+            val = means[g][ci]
+            err = errs[g][ci]
+            x0 = cx - (len(group_order) * bar_w) / 2 + gi * bar_w
+            y0 = y_scale(val)
+            bh = margin + plot_h - y0
+            lines.append(
+                f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{bar_w*0.85:.1f}" height="{bh:.1f}" fill="{colors[g]}"/>'
+            )
+            if err > 0:
+                y_top = y_scale(val + err)
+                y_bot = y_scale(max(val - err, 0.0))
+                x_mid = x0 + bar_w * 0.425
+                lines.append(
+                    f'<line x1="{x_mid:.1f}" y1="{y_top:.1f}" x2="{x_mid:.1f}" y2="{y_bot:.1f}" stroke="#333" stroke-width="1"/>'
+                )
+    legend_x = margin
+    for i, g in enumerate(group_order):
+        lx = legend_x + i * 150
+        lines.append(f'<rect x="{lx}" y="34" width="12" height="12" fill="{colors[g]}"/>')
+        lines.append(f'<text x="{lx+16}" y="44" font-size="11" font-family="sans-serif">{g}</text>')
+    lines.append("</svg>")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+    return str(out_path)
+
+
+def _plot_grouped_bars(
+    rows: list[dict[str, Any]],
+    *,
+    metric: str,
+    title: str,
+    ylabel: str,
+    out_png: Path,
+) -> str | None:
+    clients, means, errs = _series_for_metric(rows, metric)
+    png = _plot_grouped_bars_matplotlib(
+        clients, means, errs, title=title, ylabel=ylabel, out_path=out_png
+    )
+    if png:
+        return png
+    return _plot_grouped_bars_svg(
+        clients, means, errs, title=title, ylabel=ylabel, out_path=out_png.with_suffix(".svg")
+    )
+
+
+def materialize_baseline_vs_ppo(
+    rows01: list[dict[str, Any]],
+    *,
+    out_dir: Path,
+    no_plots: bool,
+    warnings: list[str],
+) -> tuple[list[str], dict[str, Any]]:
+    """
+    Write baseline_vs_ppo comparison CSVs, summary.json, and optional plots.
+    Returns (plot paths, summary dict).
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    comparison_rows = build_baseline_vs_ppo_comparison_rows(rows01)
+    if not comparison_rows:
+        warnings.append(
+            "baseline_vs_ppo: no rows (need baseline_full_mec_*, baseline_cloud_only_*, optimized_ppo_* aggregates)"
+        )
+        return [], {}
+
+    delta_rows = build_baseline_vs_ppo_delta_rows(comparison_rows)
+    comparison_fields = [
+        "group",
+        "experiment_id",
+        "clients",
+        "repetitions_found",
+        "metric",
+        "metric_label",
+        "mean",
+        "std",
+        "ic95_low",
+        "ic95_high",
+        "n",
+    ]
+    write_csv(out_dir / BASELINE_VS_PPO_COMPARISON, comparison_rows, comparison_fields)
+    write_csv(
+        out_dir / BASELINE_VS_PPO_DELTA,
+        delta_rows,
+        [
+            "clients",
+            "metric",
+            "full_mec_mean",
+            "optimized_ppo_mean",
+            "cloud_only_mean",
+            "ppo_vs_full_mec_pct",
+            "ppo_vs_cloud_only_pct",
+        ],
+    )
+
+    summary: dict[str, Any] = {
+        "experiments_found": sorted({r["experiment_id"] for r in comparison_rows}),
+        "metrics": [m[0] for m in BASELINE_VS_PPO_METRICS],
+        "delta_ppo_vs_full_mec": {
+            f"c{r['clients']}_{r['metric']}": r["ppo_vs_full_mec_pct"] for r in delta_rows
+        },
+    }
+    (out_dir / BASELINE_VS_PPO_SUMMARY).write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+    plot_paths: list[str] = []
+    if not no_plots:
+        plots_dir = out_dir / "plots"
+        for metric, label in [
+            ("qoe_avg", "QoE"),
+            ("reward_avg", "Reward"),
+            ("total_rebuffer_s", "Rebuffer total (s)"),
+            ("total_cost_term", "Cost term"),
+        ]:
+            path = _plot_grouped_bars(
+                comparison_rows,
+                metric=metric,
+                title=f"{label} — val holdout (média ± std, 3 reps)",
+                ylabel=label,
+                out_png=plots_dir / f"{metric}_by_clients.png",
+            )
+            if path:
+                plot_paths.append(path)
+
+    return plot_paths, {
+        "comparison_rows": len(comparison_rows),
+        "delta_rows": len(delta_rows),
+        "summary": summary,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Materialize experiment tables from framework runs/.")
     parser.add_argument(
@@ -512,10 +853,53 @@ def main() -> int:
         default=r"^baseline_",
         help="Only experiments matching this regex contribute to file 04 (default: ^baseline_)",
     )
+    parser.add_argument(
+        "--baseline-vs-ppo-dir",
+        type=Path,
+        default=None,
+        help="Directory for baseline vs PPO CSVs/plots (default: <output-dir>/../baseline_vs_ppo)",
+    )
+    parser.add_argument(
+        "--no-plots",
+        action="store_true",
+        help="Skip baseline_vs_ppo bar charts (SVG/PNG)",
+    )
+    parser.add_argument(
+        "--train-vs-test-dir",
+        type=Path,
+        default=None,
+        help="Directory for optimized train/val report (default: <output-dir>/../train_vs_test)",
+    )
+    parser.add_argument(
+        "--manifest-path",
+        type=Path,
+        default=None,
+        help="Trace split manifest (default: ../mec-streaming-framework/experiments/trace_split_manifest.json)",
+    )
+    parser.add_argument(
+        "--skip-train-vs-test",
+        action="store_true",
+        help="Skip train_vs_test CSV generation",
+    )
     args = parser.parse_args()
     runs_dir: Path = args.runs_dir.resolve()
     out_dir: Path = args.output_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    bvp_dir: Path = (
+        args.baseline_vs_ppo_dir.resolve()
+        if args.baseline_vs_ppo_dir is not None
+        else (out_dir.parent / "baseline_vs_ppo").resolve()
+    )
+    tvt_dir: Path = (
+        args.train_vs_test_dir.resolve()
+        if args.train_vs_test_dir is not None
+        else (out_dir.parent / "train_vs_test").resolve()
+    )
+    manifest_path: Path = (
+        args.manifest_path.resolve()
+        if args.manifest_path is not None
+        else _default_manifest_path(runs_dir)
+    )
 
     filt: set[str] | None = None
     if args.experiment_ids:
@@ -609,21 +993,72 @@ def main() -> int:
         ],
     )
 
+    plot_paths, bvp_meta = materialize_baseline_vs_ppo(
+        rows01, out_dir=bvp_dir, no_plots=args.no_plots, warnings=warnings
+    )
+
+    tvt_meta: dict[str, Any] = {}
+    if not args.skip_train_vs_test:
+        tvt_meta = materialize_train_vs_test(
+            runs_dir=runs_dir,
+            out_dir=tvt_dir,
+            manifest_path=manifest_path,
+            warnings=warnings,
+        )
+
     manifest = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "runs_dir": str(runs_dir),
         "output_dir": str(out_dir),
+        "baseline_vs_ppo_dir": str(bvp_dir),
+        "train_vs_test_dir": str(tvt_dir),
+        "manifest_path": str(manifest_path),
         "files": [
             {"name": F01, "rows": n01, "description": "QoE/cost and all aggregate metrics per experiment"},
             {"name": F03, "rows": len(rows03), "description": "Long-form qoe_avg and total_cost_term vs clients"},
             {"name": F02, "rows": len(rows02), "description": "Reward term component means with std across runs"},
             {"name": F04, "rows": len(rows04), "description": "Mean bitrate by step; std across runs (baseline regex)"},
         ],
+        "baseline_vs_ppo": {
+            "comparison_csv": BASELINE_VS_PPO_COMPARISON,
+            "delta_csv": BASELINE_VS_PPO_DELTA,
+            "summary_json": BASELINE_VS_PPO_SUMMARY,
+            "comparison_rows": bvp_meta.get("comparison_rows", 0),
+            "delta_rows": bvp_meta.get("delta_rows", 0),
+            "plots": plot_paths,
+        },
+        "train_vs_test": {
+            "episodes_csv": "episodes_by_phase.csv",
+            "training_curves_csv": "offline_training_curves.csv",
+            "trace_coverage_csv": "trace_coverage.csv",
+            "summary_json": "summary.json",
+            "episode_rows": tvt_meta.get("episode_rows", 0),
+            "training_rows": tvt_meta.get("training_rows", 0),
+            "coverage_rows": tvt_meta.get("coverage_rows", 0),
+        },
         "warnings": warnings,
     }
     (out_dir / MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    print(f"Wrote {p01} ({n01} rows), {out_dir / F02} ({len(rows02)}), {p03} ({len(rows03)}), {p04} ({len(rows04)})")
+    print(
+        f"Wrote {p01} ({n01} rows), {out_dir / F02} ({len(rows02)}), "
+        f"{p03} ({len(rows03)}), {p04} ({len(rows04)})"
+    )
+    if bvp_meta:
+        print(
+            f"Wrote {bvp_dir / BASELINE_VS_PPO_COMPARISON} ({bvp_meta.get('comparison_rows', 0)}), "
+            f"{bvp_dir / BASELINE_VS_PPO_DELTA} ({bvp_meta.get('delta_rows', 0)}), "
+            f"{bvp_dir / BASELINE_VS_PPO_SUMMARY}"
+        )
+        for p in plot_paths:
+            print(f"OK: plot {p}")
+    if tvt_meta:
+        print(
+            f"Wrote {tvt_dir / 'episodes_by_phase.csv'} ({tvt_meta.get('episode_rows', 0)}), "
+            f"{tvt_dir / 'offline_training_curves.csv'} ({tvt_meta.get('training_rows', 0)}), "
+            f"{tvt_dir / 'trace_coverage.csv'} ({tvt_meta.get('coverage_rows', 0)}), "
+            f"{tvt_dir / 'summary.json'}"
+        )
     if warnings:
         print(f"{len(warnings)} warning(s); see {out_dir / MANIFEST}", file=sys.stderr)
     return 0
