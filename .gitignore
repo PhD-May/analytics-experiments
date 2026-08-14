@@ -6,3 +6,5 @@ outputs/experiment_tables/*.csv
 outputs/baseline_vs_ppo/.gitkeep
 
 outputs/train_vs_test/.gitkeep
+
+outputs/

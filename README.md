@@ -7,11 +7,15 @@ Repository for experiment **analysis artifacts** (tables, notebooks, plots) kept
 | Path | Role |
 |------|------|
 | `scripts/materialize_experiment_tables.py` | Reads `mec-streaming-framework/runs/` and writes **CSV tables** + **baseline vs PPO plots** under `outputs/`. |
+| `scripts/materialize_experiment_timeseries.py` | Opt-in per-`experiment_id` **bitrate/buffer vs step** CSVs + PNGs under `outputs/timeseries/`. |
+| `scripts/materialize_session_abr_edge.py` | One **video session** (optimized): ABR vs MEC cache presence Gantt (`outputs/session_abr_edge/`). |
 | `outputs/experiment_tables/` | Generated `01_…`–`04_…` CSVs + `manifest.json` (see `outputs/README.md`). |
 | `outputs/baseline_vs_ppo/` | Baseline vs PPO comparison CSVs + bar charts. |
 | `outputs/train_vs_test/` | Optimized pipeline: episodes train/val, offline training curves, trace coverage. |
+| `outputs/timeseries/` | Per-experiment bitrate & buffer time series (opt-in). |
+| `outputs/session_abr_edge/` | Single-session ABR vs edge allocation CSV + plot (opt-in). |
 | `scripts/train_vs_test_report.py` | Train collect vs val eval report (also invoked by materialize). |
-| `notebooks/explore_experiment_outputs.ipynb` | Four sections; each reads one of the materialized CSVs. |
+| `notebooks/explore_experiment_outputs.ipynb` | Tables `01`–`04`, time series (5), session ABR vs edge (6). |
 | `baseline_comparison/` | Legacy hand-maintained `baseline_aggregates.csv` + notes (optional). |
 
 Raw run outputs live under **`mec-streaming-framework/runs/`** (usually gitignored there).
