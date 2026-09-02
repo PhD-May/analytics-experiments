@@ -10,10 +10,13 @@ Repository for experiment **analysis artifacts** (tables, notebooks, plots) kept
 | `scripts/materialize_experiment_timeseries.py` | Opt-in per-`experiment_id` **bitrate/buffer vs step** CSVs + PNGs under `outputs/timeseries/`. |
 | `scripts/materialize_session_abr_edge.py` | One **video session** (optimized): ABR vs MEC cache presence Gantt (`outputs/session_abr_edge/`). |
 | `outputs/experiment_tables/` | Generated `01_…`–`04_…` CSVs + `manifest.json` (see `outputs/README.md`). |
-| `outputs/baseline_vs_ppo/` | Baseline vs PPO comparison CSVs + bar charts. |
+| `outputs/baseline_vs_ppo/` | Baseline vs PPO comparison CSVs + bar charts (3 séries). |
+| `outputs/baseline_vs_ppo_online/` | A/B opt-in: 4 séries + `delta_online_vs_offline.csv`. |
 | `outputs/train_vs_test/` | Optimized pipeline: episodes train/val, offline training curves, trace coverage. |
+| `outputs/online_learn/` | Online train dynamics: BC loss, step metrics, episode summaries, plots (`materialize_online_learn_curves.py`). |
 | `outputs/timeseries/` | Per-experiment bitrate & buffer time series (opt-in). |
 | `outputs/session_abr_edge/` | Single-session ABR vs edge allocation CSV + plot (opt-in). |
+| `scripts/materialize_online_learn_curves.py` | Online BC loss + reward/hit/coverage vs step from `optimized_ppo_online_train_c*`. |
 | `scripts/train_vs_test_report.py` | Train collect vs val eval report (also invoked by materialize). |
 | `notebooks/explore_experiment_outputs.ipynb` | Tables `01`–`04`, time series (5), session ABR vs edge (6). |
 | `baseline_comparison/` | Legacy hand-maintained `baseline_aggregates.csv` + notes (optional). |

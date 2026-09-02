@@ -8,3 +8,5 @@ outputs/baseline_vs_ppo/.gitkeep
 outputs/train_vs_test/.gitkeep
 
 outputs/
+
+scripts/__pycache__/

@@ -33,6 +33,7 @@ except ImportError as e:  # pragma: no cover
     raise SystemExit(1) from e
 
 from train_vs_test_report import _default_manifest_path, materialize_train_vs_test
+from materialize_online_learn_curves import materialize_online_learn_curves
 
 CANONICAL_MODES = frozenset({"full_mec", "cloud_only", "optimized"})
 
@@ -45,6 +46,19 @@ MANIFEST = "manifest.json"
 BASELINE_VS_PPO_COMPARISON = "comparison.csv"
 BASELINE_VS_PPO_DELTA = "delta_ppo_vs_baselines.csv"
 BASELINE_VS_PPO_SUMMARY = "summary.json"
+
+BASELINE_VS_PPO_ONLINE_COMPARISON = "comparison.csv"
+BASELINE_VS_PPO_ONLINE_DELTA = "delta_online_vs_offline.csv"
+BASELINE_VS_PPO_ONLINE_DELTA_ENVELOPES = "delta_online_vs_envelopes.csv"
+BASELINE_VS_PPO_ONLINE_SUMMARY = "summary.json"
+
+FOUR_SERIES_GROUP_ORDER = ["full_mec", "cloud_only", "optimized_ppo", "optimized_ppo_online"]
+FOUR_SERIES_COLORS = {
+    "full_mec": "#2ca02c",
+    "cloud_only": "#ff7f0e",
+    "optimized_ppo": "#1f77b4",
+    "optimized_ppo_online": "#9467bd",
+}
 
 BASELINE_VS_PPO_METRICS = [
     ("qoe_avg", "QoE"),
@@ -169,6 +183,8 @@ def experiment_comparison_group(experiment_id: str) -> str | None:
         return "full_mec"
     if eid.startswith("baseline_cloud_only"):
         return "cloud_only"
+    if eid.startswith("optimized_ppo_online"):
+        return "optimized_ppo_online"
     if eid.startswith("optimized_ppo"):
         return "optimized_ppo"
     return None
@@ -827,6 +843,264 @@ def materialize_baseline_vs_ppo(
     }
 
 
+def build_delta_online_vs_offline_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_key: dict[tuple[int, str], dict[str, float]] = {}
+    for row in rows:
+        clients = row.get("clients")
+        metric = row.get("metric")
+        group = row.get("group")
+        mean = row.get("mean")
+        if clients in ("", None) or not metric or not group or mean in ("", None):
+            continue
+        try:
+            clients_i = int(clients)
+            mean_f = float(mean)
+        except (TypeError, ValueError):
+            continue
+        by_key.setdefault((clients_i, str(metric)), {})[str(group)] = mean_f
+
+    out: list[dict[str, Any]] = []
+    for (clients, metric), groups in sorted(by_key.items()):
+        offline = groups.get("optimized_ppo")
+        online = groups.get("optimized_ppo_online")
+        if offline is None or online is None:
+            continue
+
+        def pct(a: float, b: float) -> float | None:
+            if b == 0:
+                return None
+            return 100.0 * (a - b) / b
+
+        out.append(
+            {
+                "clients": clients,
+                "metric": metric,
+                "optimized_ppo_mean": offline,
+                "optimized_ppo_online_mean": online,
+                "online_vs_offline_pct": pct(online, offline),
+            }
+        )
+    return out
+
+
+def build_delta_online_vs_envelopes_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_key: dict[tuple[int, str], dict[str, float]] = {}
+    for row in rows:
+        clients = row.get("clients")
+        metric = row.get("metric")
+        group = row.get("group")
+        mean = row.get("mean")
+        if clients in ("", None) or not metric or not group or mean in ("", None):
+            continue
+        try:
+            clients_i = int(clients)
+            mean_f = float(mean)
+        except (TypeError, ValueError):
+            continue
+        by_key.setdefault((clients_i, str(metric)), {})[str(group)] = mean_f
+
+    out: list[dict[str, Any]] = []
+    for (clients, metric), groups in sorted(by_key.items()):
+        online = groups.get("optimized_ppo_online")
+        fm = groups.get("full_mec")
+        cloud = groups.get("cloud_only")
+        if online is None:
+            continue
+
+        def pct(a: float, b: float) -> float | None:
+            if b == 0:
+                return None
+            return 100.0 * (a - b) / b
+
+        out.append(
+            {
+                "clients": clients,
+                "metric": metric,
+                "optimized_ppo_online_mean": online,
+                "full_mec_mean": fm,
+                "cloud_only_mean": cloud,
+                "online_vs_full_mec_pct": pct(online, fm) if fm is not None else None,
+                "online_vs_cloud_only_pct": pct(online, cloud) if cloud is not None else None,
+            }
+        )
+    return out
+
+
+def _series_for_metric_groups(
+    rows: list[dict[str, Any]],
+    metric: str,
+    *,
+    group_order: list[str],
+    clients: list[int] | None = None,
+) -> tuple[list[int], dict[str, list[float]], dict[str, list[float]]]:
+    client_list = clients if clients is not None else [1, 2, 5]
+    means: dict[str, list[float]] = {g: [] for g in group_order}
+    errs: dict[str, list[float]] = {g: [] for g in group_order}
+    for c in client_list:
+        for g in group_order:
+            match = [
+                r
+                for r in rows
+                if r.get("clients") == c and r.get("group") == g and r.get("metric") == metric
+            ]
+            if not match or match[0].get("mean") in ("", None):
+                means[g].append(0.0)
+                errs[g].append(0.0)
+            else:
+                means[g].append(float(match[0]["mean"]))
+                std = match[0].get("std")
+                try:
+                    errs[g].append(float(std) if std not in ("", None) else 0.0)
+                except (TypeError, ValueError):
+                    errs[g].append(0.0)
+    return client_list, means, errs
+
+
+def _plot_four_series_bars(
+    rows: list[dict[str, Any]],
+    *,
+    metric: str,
+    title: str,
+    ylabel: str,
+    out_png: Path,
+) -> str | None:
+    clients, means, errs = _series_for_metric_groups(
+        rows, metric, group_order=FOUR_SERIES_GROUP_ORDER
+    )
+    try:
+        import matplotlib.pyplot as plt
+        import numpy as np
+    except Exception:
+        return None
+
+    if not any(v for vals in means.values() for v in vals):
+        return None
+
+    x = np.arange(len(clients))
+    width = 0.18
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    for i, g in enumerate(FOUR_SERIES_GROUP_ORDER):
+        offset = (i - 1.5) * width
+        ax.bar(
+            x + offset,
+            means[g],
+            width,
+            yerr=errs[g],
+            capsize=3,
+            label=g,
+            color=FOUR_SERIES_COLORS[g],
+            alpha=0.9,
+        )
+    ax.set_xticks(x)
+    ax.set_xticklabels([str(c) for c in clients])
+    ax.set_xlabel("Clientes")
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    ax.legend(fontsize=8)
+    ax.grid(True, axis="y", alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(out_png, dpi=150)
+    plt.close(fig)
+    return str(out_png)
+
+
+def materialize_baseline_vs_ppo_online(
+    rows01: list[dict[str, Any]],
+    *,
+    out_dir: Path,
+    no_plots: bool,
+    warnings: list[str],
+) -> tuple[list[str], dict[str, Any]]:
+    """Four-series A/B: full_mec | cloud_only | optimized_ppo | optimized_ppo_online."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    comparison_rows = build_baseline_vs_ppo_comparison_rows(rows01)
+    online_rows = [r for r in comparison_rows if r.get("group") in FOUR_SERIES_GROUP_ORDER]
+    if not any(r.get("group") == "optimized_ppo_online" for r in online_rows):
+        warnings.append(
+            "baseline_vs_ppo_online: no optimized_ppo_online_* aggregates — run OPTIMIZED_ONLINE=1 campaign"
+        )
+        return [], {}
+
+    delta_offline = build_delta_online_vs_offline_rows(online_rows)
+    delta_envelopes = build_delta_online_vs_envelopes_rows(online_rows)
+    comparison_fields = [
+        "group",
+        "experiment_id",
+        "clients",
+        "repetitions_found",
+        "metric",
+        "metric_label",
+        "mean",
+        "std",
+        "ic95_low",
+        "ic95_high",
+        "n",
+    ]
+    write_csv(out_dir / BASELINE_VS_PPO_ONLINE_COMPARISON, online_rows, comparison_fields)
+    write_csv(
+        out_dir / BASELINE_VS_PPO_ONLINE_DELTA,
+        delta_offline,
+        [
+            "clients",
+            "metric",
+            "optimized_ppo_mean",
+            "optimized_ppo_online_mean",
+            "online_vs_offline_pct",
+        ],
+    )
+    write_csv(
+        out_dir / BASELINE_VS_PPO_ONLINE_DELTA_ENVELOPES,
+        delta_envelopes,
+        [
+            "clients",
+            "metric",
+            "optimized_ppo_online_mean",
+            "full_mec_mean",
+            "cloud_only_mean",
+            "online_vs_full_mec_pct",
+            "online_vs_cloud_only_pct",
+        ],
+    )
+
+    summary: dict[str, Any] = {
+        "experiments_found": sorted({r["experiment_id"] for r in online_rows}),
+        "metrics": [m[0] for m in BASELINE_VS_PPO_METRICS],
+        "delta_online_vs_offline": {
+            f"c{r['clients']}_{r['metric']}": r["online_vs_offline_pct"] for r in delta_offline
+        },
+    }
+    (out_dir / BASELINE_VS_PPO_ONLINE_SUMMARY).write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+    plot_paths: list[str] = []
+    if not no_plots:
+        plots_dir = out_dir / "plots"
+        for metric, label in [
+            ("qoe_avg", "QoE"),
+            ("reward_avg", "Reward"),
+            ("total_rebuffer_s", "Rebuffer total (s)"),
+            ("total_cost_term", "Cost term"),
+        ]:
+            path = _plot_four_series_bars(
+                online_rows,
+                metric=metric,
+                title=f"{label} — val holdout (4 séries, 3 reps)",
+                ylabel=label,
+                out_png=plots_dir / f"{metric}_by_clients_four_series.png",
+            )
+            if path:
+                plot_paths.append(path)
+
+    return plot_paths, {
+        "comparison_rows": len(online_rows),
+        "delta_online_vs_offline_rows": len(delta_offline),
+        "delta_envelopes_rows": len(delta_envelopes),
+        "summary": summary,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Materialize experiment tables from framework runs/.")
     parser.add_argument(
@@ -860,6 +1134,12 @@ def main() -> int:
         help="Directory for baseline vs PPO CSVs/plots (default: <output-dir>/../baseline_vs_ppo)",
     )
     parser.add_argument(
+        "--baseline-vs-ppo-online-dir",
+        type=Path,
+        default=None,
+        help="Directory for 4-series online A/B CSVs/plots (default: <output-dir>/../baseline_vs_ppo_online)",
+    )
+    parser.add_argument(
         "--no-plots",
         action="store_true",
         help="Skip baseline_vs_ppo bar charts (SVG/PNG)",
@@ -881,6 +1161,17 @@ def main() -> int:
         action="store_true",
         help="Skip train_vs_test CSV generation",
     )
+    parser.add_argument(
+        "--online-learn-dir",
+        type=Path,
+        default=None,
+        help="Directory for online train dynamics (default: <output-dir>/../online_learn)",
+    )
+    parser.add_argument(
+        "--skip-online-learn",
+        action="store_true",
+        help="Skip online_learn curve CSV/plot generation",
+    )
     args = parser.parse_args()
     runs_dir: Path = args.runs_dir.resolve()
     out_dir: Path = args.output_dir.resolve()
@@ -894,6 +1185,11 @@ def main() -> int:
         args.train_vs_test_dir.resolve()
         if args.train_vs_test_dir is not None
         else (out_dir.parent / "train_vs_test").resolve()
+    )
+    online_learn_dir: Path = (
+        args.online_learn_dir.resolve()
+        if args.online_learn_dir is not None
+        else (out_dir.parent / "online_learn").resolve()
     )
     manifest_path: Path = (
         args.manifest_path.resolve()
@@ -997,6 +1293,15 @@ def main() -> int:
         rows01, out_dir=bvp_dir, no_plots=args.no_plots, warnings=warnings
     )
 
+    bvp_online_dir: Path = (
+        args.baseline_vs_ppo_online_dir.resolve()
+        if args.baseline_vs_ppo_online_dir is not None
+        else (out_dir.parent / "baseline_vs_ppo_online").resolve()
+    )
+    online_plot_paths, bvp_online_meta = materialize_baseline_vs_ppo_online(
+        rows01, out_dir=bvp_online_dir, no_plots=args.no_plots, warnings=warnings
+    )
+
     tvt_meta: dict[str, Any] = {}
     if not args.skip_train_vs_test:
         tvt_meta = materialize_train_vs_test(
@@ -1006,12 +1311,23 @@ def main() -> int:
             warnings=warnings,
         )
 
+    online_learn_meta: dict[str, Any] = {}
+    if not args.skip_online_learn:
+        online_learn_meta = materialize_online_learn_curves(
+            runs_dir=runs_dir,
+            out_dir=online_learn_dir,
+            warnings=warnings,
+            no_plots=args.no_plots,
+        )
+
     manifest = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "runs_dir": str(runs_dir),
         "output_dir": str(out_dir),
         "baseline_vs_ppo_dir": str(bvp_dir),
+        "baseline_vs_ppo_online_dir": str(bvp_online_dir),
         "train_vs_test_dir": str(tvt_dir),
+        "online_learn_dir": str(online_learn_dir),
         "manifest_path": str(manifest_path),
         "files": [
             {"name": F01, "rows": n01, "description": "QoE/cost and all aggregate metrics per experiment"},
@@ -1027,6 +1343,15 @@ def main() -> int:
             "delta_rows": bvp_meta.get("delta_rows", 0),
             "plots": plot_paths,
         },
+        "baseline_vs_ppo_online": {
+            "comparison_csv": BASELINE_VS_PPO_ONLINE_COMPARISON,
+            "delta_online_vs_offline_csv": BASELINE_VS_PPO_ONLINE_DELTA,
+            "delta_online_vs_envelopes_csv": BASELINE_VS_PPO_ONLINE_DELTA_ENVELOPES,
+            "summary_json": BASELINE_VS_PPO_ONLINE_SUMMARY,
+            "comparison_rows": bvp_online_meta.get("comparison_rows", 0),
+            "delta_online_vs_offline_rows": bvp_online_meta.get("delta_online_vs_offline_rows", 0),
+            "plots": online_plot_paths,
+        },
         "train_vs_test": {
             "episodes_csv": "episodes_by_phase.csv",
             "training_curves_csv": "offline_training_curves.csv",
@@ -1035,6 +1360,16 @@ def main() -> int:
             "episode_rows": tvt_meta.get("episode_rows", 0),
             "training_rows": tvt_meta.get("training_rows", 0),
             "coverage_rows": tvt_meta.get("coverage_rows", 0),
+        },
+        "online_learn": {
+            "loss_curve_csv": "online_bc_loss_curve.csv",
+            "step_metrics_csv": "online_step_metrics.csv",
+            "episode_summary_csv": "online_episode_summary.csv",
+            "summary_json": "summary.json",
+            "loss_rows": online_learn_meta.get("loss_rows", 0),
+            "step_rows": online_learn_meta.get("step_rows", 0),
+            "episode_rows": online_learn_meta.get("episode_rows", 0),
+            "plots": online_learn_meta.get("plot_paths", []),
         },
         "warnings": warnings,
     }
@@ -1052,6 +1387,16 @@ def main() -> int:
         )
         for p in plot_paths:
             print(f"OK: plot {p}")
+    if bvp_online_meta:
+        print(
+            f"Wrote {bvp_online_dir / BASELINE_VS_PPO_ONLINE_COMPARISON} "
+            f"({bvp_online_meta.get('comparison_rows', 0)}), "
+            f"{bvp_online_dir / BASELINE_VS_PPO_ONLINE_DELTA} "
+            f"({bvp_online_meta.get('delta_online_vs_offline_rows', 0)}), "
+            f"{bvp_online_dir / BASELINE_VS_PPO_ONLINE_SUMMARY}"
+        )
+        for p in online_plot_paths:
+            print(f"OK: plot {p}")
     if tvt_meta:
         print(
             f"Wrote {tvt_dir / 'episodes_by_phase.csv'} ({tvt_meta.get('episode_rows', 0)}), "
@@ -1059,6 +1404,18 @@ def main() -> int:
             f"{tvt_dir / 'trace_coverage.csv'} ({tvt_meta.get('coverage_rows', 0)}), "
             f"{tvt_dir / 'summary.json'}"
         )
+    if online_learn_meta:
+        print(
+            f"Wrote {online_learn_dir / 'online_bc_loss_curve.csv'} "
+            f"({online_learn_meta.get('loss_rows', 0)}), "
+            f"{online_learn_dir / 'online_step_metrics.csv'} "
+            f"({online_learn_meta.get('step_rows', 0)}), "
+            f"{online_learn_dir / 'online_episode_summary.csv'} "
+            f"({online_learn_meta.get('episode_rows', 0)}), "
+            f"{online_learn_dir / 'summary.json'}"
+        )
+        for p in online_learn_meta.get("plot_paths") or []:
+            print(f"OK: plot {p}")
     if warnings:
         print(f"{len(warnings)} warning(s); see {out_dir / MANIFEST}", file=sys.stderr)
     return 0

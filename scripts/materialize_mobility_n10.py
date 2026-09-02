@@ -32,7 +32,9 @@ except ImportError as e:  # pragma: no cover
     print("pandas is required: pip install -r requirements.txt", file=sys.stderr)
     raise SystemExit(1) from e
 
-MOBILITY_EXP_RE = re.compile(r"^mobility_(full_mec|cloud_only|optimized_dummy|optimized_ppo)_n10$")
+MOBILITY_EXP_RE = re.compile(
+    r"^mobility_(full_mec|cloud_only|optimized_dummy|optimized_ppo|optimized_ppo_online(?:_train)?)_n10$"
+)
 
 PHASE_BOUNDS = [
     ("A_baseline", 1, 19),
@@ -69,8 +71,12 @@ def cache_mode_for_exp(experiment_id: str) -> str:
     if not m:
         return "unknown"
     label = m.group(1)
-    if label.startswith("optimized"):
-        return "optimized"
+    if label.startswith("optimized_ppo_online"):
+        return "optimized_ppo_online"
+    if label == "optimized_ppo":
+        return "optimized_ppo"
+    if label == "optimized_dummy":
+        return "optimized_dummy"
     return label
 
 
