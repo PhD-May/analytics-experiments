@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """
-Train collect vs val eval report for optimized PPO pipeline.
+Train vs validation episodes of the optimized pipeline.
 
-Reads optimized_dummy_* / optimized_ppo_* runs, training logs, and trace split manifest.
-Writes CSVs + summary.json under outputs/train_vs_test/ (via materialize_experiment_tables.py).
+Reads optimized_collect_c* (training pool, no learned policy), optimized_rl_c* (PPO trains in the
+emulator on phase=train and is evaluated on phase=val in the same run), PPO update history, and the
+trace split manifest. Writes CSVs + summary.json under outputs/train_vs_test/
+(via materialize_experiment_tables.py).
 """
 from __future__ import annotations
 
@@ -11,6 +13,8 @@ import csv
 import json
 from pathlib import Path
 from typing import Any
+
+from ingestion_trace_filter import is_excluded_trace_id
 
 
 def _default_runs_dir() -> Path:
@@ -68,6 +72,8 @@ def _rows_from_runs(
     rows: list[dict[str, Any]] = []
     for run_dir in runs:
         for ep in _load_episodes_index(run_dir):
+            if is_excluded_trace_id(ep.get("trace_id")):
+                continue
             phase = str(ep.get("phase") or default_phase)
             rows.append(
                 {
@@ -97,29 +103,14 @@ def _write_csv(path: Path, rows: list[dict[str, Any]], fieldnames: list[str]) ->
             w.writerow(row)
 
 
-def _load_training_logs(artifacts_dir: Path) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for pattern in ("training_log_c*.json", "policy_c*.pt.training_log.json"):
-        for path in sorted(artifacts_dir.glob(pattern)):
-            try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            if not isinstance(payload, dict):
-                continue
-            policy = str(payload.get("policy_path") or path)
-            for item in payload.get("history") or []:
-                if not isinstance(item, dict):
-                    continue
-                rows.append(
-                    {
-                        "policy_path": policy,
-                        "epoch": item.get("epoch"),
-                        "loss": item.get("loss"),
-                        "n_samples": item.get("n_samples"),
-                    }
-                )
-    return rows
+def _load_training_logs(runs_dir: Path) -> list[dict[str, Any]]:
+    from materialize_ppo_train_curves import load_ppo_history
+
+    return [
+        r
+        for r in load_ppo_history(runs_dir)
+        if str(r["experiment_id"]).startswith(("optimized_rl_c", "optimized_rl_nogate_c"))
+    ]
 
 
 def _load_manifest_trace_ids(manifest_path: Path, *, key: str) -> list[str]:
@@ -226,27 +217,22 @@ def _coverage_rows(
 def build_train_vs_test_report(
     *,
     runs_dir: Path,
-    artifacts_dir: Path,
     manifest_path: Path,
 ) -> dict[str, Any]:
     episode_rows: list[dict[str, Any]] = []
     for n in (1, 2, 5):
-        dummy_id = f"optimized_dummy_c{n}"
-        ppo_id = f"optimized_ppo_c{n}"
-        episode_rows.extend(
-            _rows_from_runs(
-                runs=_collect_runs(runs_dir, dummy_id),
-                experiment_id=dummy_id,
-                default_phase="train",
+        for experiment_id, default_phase in (
+            (f"optimized_collect_c{n}", "train"),
+            (f"optimized_rl_c{n}", "val"),
+            (f"optimized_rl_nogate_c{n}", "val"),
+        ):
+            episode_rows.extend(
+                _rows_from_runs(
+                    runs=_collect_runs(runs_dir, experiment_id),
+                    experiment_id=experiment_id,
+                    default_phase=default_phase,
+                )
             )
-        )
-        episode_rows.extend(
-            _rows_from_runs(
-                runs=_collect_runs(runs_dir, ppo_id),
-                experiment_id=ppo_id,
-                default_phase="val",
-            )
-        )
 
     train_qoe = [
         float(r["qoe_avg"])
@@ -269,7 +255,7 @@ def build_train_vs_test_report(
         if r.get("phase") == "val" and r.get("cost_raw_sum") is not None
     ]
 
-    training_rows = _load_training_logs(artifacts_dir)
+    training_rows = _load_training_logs(runs_dir)
     expected_train_ids = _load_manifest_trace_ids(manifest_path, key="train_trace_ids")
     expected_val_ids = _load_manifest_trace_ids(manifest_path, key="val_trace_ids")
     coverage_rows, coverage_summary = _coverage_rows(
@@ -301,19 +287,14 @@ def materialize_train_vs_test(
     manifest_path: Path,
     warnings: list[str],
 ) -> dict[str, Any]:
-    artifacts_dir = runs_dir / "_artifacts"
-    report = build_train_vs_test_report(
-        runs_dir=runs_dir,
-        artifacts_dir=artifacts_dir,
-        manifest_path=manifest_path,
-    )
+    report = build_train_vs_test_report(runs_dir=runs_dir, manifest_path=manifest_path)
     episode_rows = report["episode_rows"]
     training_rows = report["training_rows"]
     coverage_rows = report["coverage_rows"]
 
     if not episode_rows and not training_rows:
         warnings.append(
-            "train_vs_test: no optimized_dummy_* / optimized_ppo_* episode data or training logs found"
+            "train_vs_test: no optimized_collect_* / optimized_rl_* episode data or PPO training logs found"
         )
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -333,9 +314,20 @@ def materialize_train_vs_test(
     ]
     _write_csv(out_dir / "episodes_by_phase.csv", episode_rows, episode_fields)
     _write_csv(
-        out_dir / "offline_training_curves.csv",
+        out_dir / "ppo_training_curves.csv",
         training_rows,
-        ["policy_path", "epoch", "loss", "n_samples"],
+        [
+            "experiment_id",
+            "run_id",
+            "update_idx",
+            "n_decisions",
+            "mean_node_reward",
+            "policy_loss",
+            "value_loss",
+            "entropy",
+            "approx_kl",
+            "clip_fraction",
+        ],
     )
     _write_csv(
         out_dir / "trace_coverage.csv",
@@ -395,7 +387,7 @@ def main() -> int:
         warnings=warnings,
     )
     print(f"OK: episodes_by_phase.csv rows={meta['episode_rows']}")
-    print(f"OK: offline_training_curves.csv rows={meta['training_rows']}")
+    print(f"OK: ppo_training_curves.csv rows={meta['training_rows']}")
     print(f"OK: trace_coverage.csv rows={meta['coverage_rows']}")
     print(f"OK: {meta['summary_path']}")
     if warnings:

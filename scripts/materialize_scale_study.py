@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ingestion_trace_filter import aggregate_metrics_excluding_ingestion
+
 try:
     import pandas as pd
 except ImportError as e:  # pragma: no cover
@@ -280,6 +282,11 @@ def materialize_scale_study(
         agg = load_aggregate(exp_dir)
         if agg is None:
             continue
+        rebuilt = aggregate_metrics_excluding_ingestion(
+            exp_dir, cache_mode=str(meta.get("cache_mode") or "")
+        )
+        if rebuilt.get("metrics"):
+            agg = {**agg, **rebuilt}
         rows.append(flatten_row(meta, agg))
     rows.sort(key=lambda r: (int(r["tier"]), str(r["experiment_id"])))
 

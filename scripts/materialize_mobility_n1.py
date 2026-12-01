@@ -2,7 +2,7 @@
 """
 Materialize QoECost for mobility n1 (1 client, minimal handoff).
 
-Separate panel from n10 SData script — offline control + online opt-in on same route.
+Separate panel from n10 SData script — RL (PPO trained in the emulator) on the same route.
 
 Usage (from analytics-experiments/):
   python scripts/materialize_mobility_n1.py \\
@@ -26,13 +26,7 @@ except ImportError as e:  # pragma: no cover
     print("pandas is required: pip install -r requirements.txt", file=sys.stderr)
     raise SystemExit(1) from e
 
-MOBILITY_N1_IDS = frozenset(
-    {
-        "mobility_optimized_ppo_n1",
-        "mobility_optimized_ppo_online_train_n1",
-        "mobility_optimized_ppo_online_n1",
-    }
-)
+MOBILITY_N1_IDS = frozenset({"mobility_optimized_rl_n1"})
 
 PHASE_BOUNDS = [
     ("A_baseline", 1, 19),
@@ -47,10 +41,8 @@ def _default_runs_dir() -> Path:
 
 
 def mode_for_exp(experiment_id: str) -> str:
-    if experiment_id.endswith("_online_train_n1") or experiment_id.endswith("_online_n1"):
-        return "optimized_ppo_online"
-    if experiment_id.endswith("_ppo_n1"):
-        return "optimized_ppo"
+    if experiment_id.endswith("_rl_n1"):
+        return "optimized_rl"
     return "unknown"
 
 

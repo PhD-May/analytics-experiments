@@ -6,20 +6,23 @@ Repository for experiment **analysis artifacts** (tables, notebooks, plots) kept
 
 | Path | Role |
 |------|------|
-| `scripts/materialize_experiment_tables.py` | Reads `mec-streaming-framework/runs/` and writes **CSV tables** + **baseline vs PPO plots** under `outputs/`. |
+| `scripts/materialize_experiment_tables.py` | Reads `mec-streaming-framework/runs/` and writes **CSV tables** + the **policy/baseline comparison** under `outputs/`. |
 | `scripts/materialize_experiment_timeseries.py` | Opt-in per-`experiment_id` **bitrate/buffer vs step** CSVs + PNGs under `outputs/timeseries/`. |
 | `scripts/materialize_session_abr_edge.py` | One **video session** (optimized): ABR vs MEC cache presence Gantt (`outputs/session_abr_edge/`). |
+| `scripts/materialize_ppo_train_curves.py` | PPO update history (reward, entropy, losses, KL) from `optimized_rl_*` runs (also invoked by materialize). |
+| `scripts/materialize_scale_study.py`, `materialize_mobility_n10.py`, `materialize_mobility_n1.py` | Scale (E3) and mobility (E4) campaigns. |
+| `scripts/train_vs_test_report.py` | Train (collect, RL train phase) vs val episodes and trace coverage (also invoked by materialize). |
+| `scripts/ingestion_trace_filter.py` | Episode selection: drops HAS ingestion artefacts and, in a train+val run, the training episodes. |
+| `scripts/cost_sensitivity_reweight.py` | Cost-table sensitivity on episode CSVs (no emulator re-run). |
 | `outputs/experiment_tables/` | Generated `01_…`–`04_…` CSVs + `manifest.json` (see `outputs/README.md`). |
-| `outputs/baseline_vs_ppo/` | Baseline vs PPO comparison CSVs + bar charts (3 séries). |
-| `outputs/baseline_vs_ppo_online/` | A/B opt-in: 4 séries + `delta_online_vs_offline.csv`. |
-| `outputs/train_vs_test/` | Optimized pipeline: episodes train/val, offline training curves, trace coverage. |
-| `outputs/online_learn/` | Online train dynamics: BC loss, step metrics, episode summaries, plots (`materialize_online_learn_curves.py`). |
+| `outputs/policy_comparison/` | Full MEC, Cloud Only, Static, Popularity, exhaustive (immediate), RL without Gate and RL (PPO) on the val holdout. |
+| `outputs/train_vs_test/` | Episodes by phase, PPO training curves, trace coverage. |
+| `outputs/ppo_train/` | PPO update history per RL run. |
 | `outputs/timeseries/` | Per-experiment bitrate & buffer time series (opt-in). |
 | `outputs/session_abr_edge/` | Single-session ABR vs edge allocation CSV + plot (opt-in). |
-| `scripts/materialize_online_learn_curves.py` | Online BC loss + reward/hit/coverage vs step from `optimized_ppo_online_train_c*`. |
-| `scripts/train_vs_test_report.py` | Train collect vs val eval report (also invoked by materialize). |
 | `notebooks/explore_experiment_outputs.ipynb` | Tables `01`–`04`, time series (5), session ABR vs edge (6). |
 | `baseline_comparison/` | Legacy hand-maintained `baseline_aggregates.csv` + notes (optional). |
+| `legacy_zenodo_v1/` | Frozen builders of the published v1 deposit (retired campaigns); not valid for the new ones. |
 
 Raw run outputs live under **`mec-streaming-framework/runs/`** (usually gitignored there).
 
@@ -42,7 +45,7 @@ Raw run outputs live under **`mec-streaming-framework/runs/`** (usually gitignor
      --output-dir outputs/experiment_tables
    ```
 
-   This also writes `outputs/baseline_vs_ppo/` and `outputs/train_vs_test/`. Use `--no-plots` to skip charts; `--skip-train-vs-test` to skip optimized pipeline report.
+   This also writes `outputs/policy_comparison/`, `outputs/train_vs_test/` and `outputs/ppo_train/`. Use `--no-plots` to skip charts; `--skip-train-vs-test` / `--skip-ppo-train` to skip those reports.
 
 3. Explore plots:
 

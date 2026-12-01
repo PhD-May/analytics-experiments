@@ -17,7 +17,7 @@ Selection (when --episode-id is omitted):
 Usage (from analytics-experiments repo root):
   python scripts/materialize_session_abr_edge.py \\
     --runs-dir ../mec-streaming-framework/runs \\
-    --experiment-id optimized_ppo_c1
+    --experiment-id optimized_rl_c1
 """
 from __future__ import annotations
 
@@ -712,8 +712,8 @@ def main() -> int:
     ap.add_argument("--runs-dir", type=Path, default=_default_runs_dir())
     ap.add_argument(
         "--experiment-id",
-        default="optimized_ppo_c1",
-        help="Experiment folder under runs/ (default: optimized_ppo_c1 — placement varies).",
+        default="optimized_rl_c1",
+        help="Experiment folder under runs/ (default: optimized_rl_c1 — placement varies).",
     )
     ap.add_argument(
         "--output-dir",

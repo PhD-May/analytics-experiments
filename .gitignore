@@ -10,3 +10,4 @@ outputs/train_vs_test/.gitkeep
 outputs/
 
 scripts/__pycache__/
+.mplconfig/
